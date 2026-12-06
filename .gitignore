@@ -84,3 +84,8 @@ _sessionzip/
 
 # 代理执行入口含本地资料路径与内部判据编号，与 docs/ 同样只保留在本地。
 /AGENTS.md
+
+# Rust 核心与插件模块的构建输出，由 CI 重建，不入库。
+/rust/target/
+/rust/target-*/
+/plugins/*/target/

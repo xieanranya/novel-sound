@@ -1,0 +1,158 @@
+name: Android release
+
+# Publishes the Android APK to this repository's Releases.
+#
+# The upstream release workflow waits for the Android, Windows and Linux
+# builds before it publishes. This fork ships the Android package only, so
+# this workflow publishes the APK on its own: it waits for the Android APK
+# build of the same commit, downloads its artifact and attaches it to the
+# release.
+#
+# The plugin package is attached to the same release, so the APK and the
+# plugin that it can import are always downloaded together.
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'lib/**'
+      - 'android/**'
+      - 'rust/**'
+      - 'plugins/**'
+      - 'native/**'
+      - 'prebuilt/core/**'
+      - 'assets/**'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - 'scripts/**'
+      - '.cargo/**'
+      - 'flutter_rust_bridge.yaml'
+      - '.github/workflows/android-apk.yml'
+      - '.github/workflows/novel-plugin.yml'
+      - '.github/workflows/android-release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish the Android package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Resolve the Android build of this commit
+        id: android
+        run: |
+          set -euo pipefail
+          # The APK workflow uploads one artifact per ABI. The ARM64 one is
+          # the package that installs on every current device.
+          run_id=$(gh run list \
+            --workflow android-apk.yml \
+            --commit "${{ github.sha }}" \
+            --event push \
+            --branch "${{ github.ref_name }}" \
+            --limit 30 \
+            --json databaseId,headSha,status,conclusion \
+            --jq "[.[] | select(.headSha == \"${{ github.sha }}\" and .status == \"completed\" and .conclusion == \"success\")][0].databaseId // empty")
+          if [ -z "$run_id" ]; then
+            echo '::error::No successful Android APK build for this commit yet.'
+            exit 1
+          fi
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+
+      - name: Resolve the plugin build of this commit
+        id: plugin-run
+        run: |
+          set -euo pipefail
+          run_id=$(gh run list \
+            --workflow novel-plugin.yml \
+            --commit "${{ github.sha }}" \
+            --event push \
+            --branch "${{ github.ref_name }}" \
+            --limit 30 \
+            --json databaseId,headSha,status,conclusion \
+            --jq "[.[] | select(.headSha == \"${{ github.sha }}\" and .status == \"completed\" and .conclusion == \"success\")][0].databaseId // empty")
+          if [ -z "$run_id" ]; then
+            echo '::warning::No successful plugin build for this commit; publishing the APK alone.'
+            echo "run_id=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+
+      - name: Download the ARM64 APK
+        id: download
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          run-id: ${{ steps.android.outputs.run_id }}
+          pattern: fqapp-arm64-*
+          path: dist/apk
+
+      - name: Download the plugin package
+        id: plugin
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: true
+        with:
+          # The plugin package comes from its own workflow run, so the run is
+          # resolved separately. A missing plugin is not fatal: the APK is
+          # still published.
+          run-id: ${{ steps.plugin-run.outputs.run_id }}
+          pattern: novel-plugin-*
+          path: dist/plugins
+
+      - name: Resolve the release tag
+        id: tag
+        run: |
+          set -euo pipefail
+          # The release carries the version from pubspec.yaml, so the tag and
+          # the package can never disagree.
+          version=$(sed -n 's/^version: *\([0-9.]*\)+.*/\1/p' pubspec.yaml | head -1)
+          if [ -z "$version" ]; then
+            echo '::error::pubspec.yaml does not declare a version'
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          apk=$(find dist/apk -name 'app-arm64-v8a-release.apk' | head -1)
+          if [ -z "$apk" ]; then
+            echo '::error::The Android build produced no ARM64 APK'
+            exit 1
+          fi
+
+          # A release that already exists is reused: the assets are replaced
+          # so a rebuild of the same version does not leave two copies of the
+          # same package behind.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "reusing the existing release $TAG"
+          else
+            gh release create "$TAG" \
+              --title "小说书源 ${VERSION}" \
+              --notes "Android 安装包，含书源插件宿主。"
+          fi
+
+          gh release upload "$TAG" "$apk" \
+            --clobber \
+            --name "app-arm64-v8a-release.apk"
+
+          # The plugin package ships with the same release, so the APK and
+          # the plugin it can import are downloaded together.
+          for plugin in dist/plugins/*.zip; do
+            [ -e "$plugin" ] || continue
+            gh release upload "$TAG" "$plugin" --clobber
+          done
+
+          printf 'APK: https://github.com/%s/releases/download/%s/app-arm64-v8a-release.apk\n' \
+            "${{ github.repository }}" "$TAG" >> "$GITHUB_STEP_SUMMARY"
