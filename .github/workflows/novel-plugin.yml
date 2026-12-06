@@ -177,9 +177,13 @@ jobs:
       - name: Upload the packaged plugin
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
+          # The release workflow downloads this artifact and attaches the
+          # plugin to the same release as the APK, so the package and the
+          # plugin it can import are fetched together.
           name: novel-plugin-${PLUGIN_SOURCE}
           path: dist/plugins/*.zip
           if-no-files-found: error
+          retention-days: 14
 
       - name: Write the summary
         run: |
