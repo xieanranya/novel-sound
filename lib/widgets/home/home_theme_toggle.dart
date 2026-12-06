@@ -4,11 +4,15 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../services/app_theme.dart';
-import '../theme/liquid_theme_reveal.dart';
+import '../liquid_theme_reveal.dart';
 import 'home_design.dart';
 
 enum HomeThemeToggleStyle { icon, pill, desktop }
 
+/// The appearance shortcut on the home header.
+///
+/// The reveal is the same one the rest of the app uses: it hands the current
+/// frame to the painter and swaps the theme behind the clip.
 class HomeThemeToggle extends StatelessWidget {
   const HomeThemeToggle({super.key, this.style = HomeThemeToggleStyle.icon});
 
@@ -27,10 +31,8 @@ class HomeThemeToggle extends StatelessWidget {
       color: palette.ink,
     );
     void toggle() {
-      if (LiquidThemeReveal.request(context, target)) return;
-      final mode = modeForBrightness(target);
-      applyAppAppearance(mode, eink: false);
-      unawaited(saveAppAppearance(mode, eink: false));
+      LiquidThemeReveal.setOrigin(context);
+      unawaited(setAppAppearance(mode: target == Brightness.dark ? ThemeMode.dark : ThemeMode.light));
     }
 
     const buttonKey = Key('home_theme_button');

@@ -217,6 +217,25 @@ pub async fn dispatch(server: &Server, req: &Request) -> Response {
     // ranges are decrypted on demand, P1-7)
     if !ctx.src_dir.is_empty() && (path == "/src" || path.starts_with("/src/")) {
         let rest = path.strip_prefix("/src/").unwrap_or("");
+        // A manga chapter can register its pages for lazy loading; the
+        // reader then fetches each page through this route instead of
+        // downloading the whole chapter up front.
+        #[cfg(feature = "app")]
+        if let Some(token) = rest.strip_prefix("manga-page/") {
+            if req.method != "GET" && req.method != "HEAD" {
+                return method_not_allowed();
+            }
+            let cache = Path::new(&ctx.src_dir);
+            return match crate::novel_wasm::resolve_strip_page(cache, token).await {
+                Ok(name) => crate::static_files::serve(cache, &name, req).await,
+                Err(crate::novel_wasm::StripPageError::Invalid) => {
+                    Response::not_found("漫画图片链接无效".into())
+                }
+                Err(crate::novel_wasm::StripPageError::Unavailable) => {
+                    Response::json(502, &json!({"success": false, "error": "漫画图片暂时无法加载"}))
+                }
+            };
+        }
         if let Some(resp) = crate::endpoints::video::serve_src_file(&ctx.src_dir, rest, req).await {
             return resp;
         }
@@ -305,6 +324,17 @@ fn error_response(e: &ApiError) -> Response {
         e.status(),
         &json!({ "success": false, "error": e.message() }),
     )
+}
+
+/// A 405 with the `allow` header, for a route that exists but does not
+/// accept the request's method.
+fn method_not_allowed() -> Response {
+    let mut response = Response::json(
+        405,
+        &json!({ "success": false, "error": "method not allowed" }),
+    );
+    response.headers.push(("allow".into(), "POST".into()));
+    response
 }
 
 /// Minimal extension table for the bundled Web UI assets.

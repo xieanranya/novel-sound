@@ -40,6 +40,7 @@ import '../services/player_layout_preferences.dart';
 import '../services/player_preferences.dart';
 import '../services/book_open_preferences.dart';
 import '../services/boss_key_preferences.dart';
+import 'novel_plugins_page.dart';
 import '../services/playback_hotkey_preferences.dart';
 import '../services/drama_mute_preferences.dart';
 import '../services/haptic_preferences.dart';
@@ -121,6 +122,13 @@ class _SettingsPageState extends State<SettingsPage> {
         ? bossKeyPrefs.shortcut.value.formatLabel()
         : '已关闭';
     final categories = <SettingsCategory>[
+      SettingsCategory(
+        icon: LucideIcons.extension,
+        title: '书源插件',
+        subtitle: '导入、更新、排序和卸载书源',
+        pageBuilder: (_) => const NovelPluginsPage(),
+        items: const [],
+      ),
       SettingsCategory(
         icon: SettingsCategoryIcons.appearance,
         title: '外观',

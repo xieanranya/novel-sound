@@ -31,6 +31,7 @@ import 'services/linux_platform.dart';
 import 'services/ios_platform.dart';
 
 import 'pages/home_page.dart';
+import 'pages/plugin_home_page.dart';
 import 'pages/api_service_page.dart';
 import 'pages/audio_page.dart';
 import 'pages/cached_books_page.dart';
@@ -72,6 +73,7 @@ import 'services/connectivity_status.dart';
 import 'services/home_feed_cache.dart';
 import 'services/haptic_preferences.dart';
 import 'services/library_store.dart';
+import 'services/novel_plugins.dart';
 import 'services/legacy_ui_notice.dart';
 import 'services/rank_cache.dart';
 import 'services/player_style_config.dart';
@@ -1032,6 +1034,15 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
   Widget _buildTabChild(int index) {
     switch (index) {
       case 0:
+        // A book source plugin replaces the home page when one is installed:
+        // the plugin serves the catalogue, so the built-in one would show a
+        // second, empty bookshelf next to it.
+        if (_plugins.supportsZipPackages) {
+          return PluginHomePage(
+            registry: _plugins,
+            scrollController: _homeScroll,
+          );
+        }
         return HomePage(
           scrollController: _homeScroll,
           cueLoader: ApiClient.instance.searchCue,

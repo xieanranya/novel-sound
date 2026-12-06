@@ -9,8 +9,15 @@ description = "Rust native core for fqapp"
 name = "fqapi_core"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
+[features]
+default = ["app"]
+# The shipping app: the Flutter bridge surface plus the novel-source plugin
+# host. The plugin host interprets signed WebAssembly book sources, so it
+# ships with the app.
+app = ["dep:flutter_rust_bridge"]
+
 [dependencies]
-flutter_rust_bridge = "=2.13.0"
+flutter_rust_bridge = { version = "=2.13.0", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "fs", "io-util"] }

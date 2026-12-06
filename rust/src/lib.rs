@@ -17,6 +17,10 @@
 // See docs/migration/rust-migration-contracts.md for the behaviour contract and
 // docs/rust-migration-progress.md for the current verification state.
 
+// The Flutter bridge surface only exists in the app build. The standalone
+// service build (the `service` feature) serves the same routes over HTTP
+// without the bridge, so the bridge modules are gated on `app`.
+#[cfg(feature = "app")]
 pub mod api;
 pub mod config;
 pub mod core_log;
@@ -35,6 +39,7 @@ pub mod static_files;
 pub mod timeutil;
 pub mod upstream;
 
+#[cfg(feature = "app")]
 mod frb_generated;
 
 #[cfg(test)]

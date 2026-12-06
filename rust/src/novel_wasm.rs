@@ -5,6 +5,9 @@ mod engine;
 pub(crate) use engine::{resolve_strip_page, StripPageError};
 mod package;
 
+#[cfg(test)]
+mod tests;
+
 use std::{
     collections::HashMap,
     fs,
@@ -41,6 +44,11 @@ fn runtime_for<'a>(
     instance.as_mut().map(|(_, runtime)| runtime).ok_or_else(|| "书源运行环境不可用".into())
 }
 
+/// Runs a plugin operation without a media cache.
+///
+/// The app build reaches the same operations through
+/// `api::novel_zip_operate`, which passes the media cache.
+#[cfg(test)]
 pub(crate) fn operate(root: &Path, action: &str, args: &str, archive: &[u8]) -> Result<Vec<u8>, String> {
     operate_with_asset_cache(root, action, args, archive, None)
 }
@@ -252,16 +260,18 @@ pub(crate) fn operate_with_asset_cache(
     Ok(output)
 }
 
-#[cfg(any(test, feature = "service"))]
+/// Reads one route from an installed plugin.
+///
+/// The app build reaches the plugin through `api::novel_zip_operate`, which
+/// carries the media cache; this helper serves the same request without one.
+#[cfg(test)]
 pub(crate) fn installed_request(
     root: &Path, id: &str, path: &str, query: &str, method: &str, body: &[u8],
 ) -> Result<(u16, Vec<u8>), String> {
     installed_request_with_asset_cache(root, id, path, query, method, body, None)
 }
 
-#[cfg(feature = "service")]
-pub(crate) use package::{valid_id as valid_source_id, MAX_ARCHIVE as MAX_PACKAGE_BYTES};
-
+#[cfg(test)]
 fn installed_request_with_asset_cache(
     root: &Path, id: &str, path: &str, query: &str, method: &str, body: &[u8],
     asset_cache: Option<&Path>,
@@ -287,6 +297,12 @@ fn installed_request_with_asset_cache(
     Ok((code, response[4..].to_vec()))
 }
 
+/// Finds the plugin that declares a capability and reads one route from it.
+///
+/// The app build reaches plugins through `api::novel_zip_operate`, which
+/// names the source explicitly. This helper resolves the source from the
+/// installed set instead, for the routes that a capability serves.
+#[cfg(test)]
 pub(crate) fn request_for_capability(
     root: &Path,
     capability: &str,

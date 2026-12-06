@@ -16,6 +16,11 @@ on:
       - 'native/**'
       - 'third_party/bytevc2/**'
       - 'prebuilt/core/**'
+      - 'rust/**'
+      - 'plugins/**'
+      - '.cargo/**'
+      - 'flutter_rust_bridge.yaml'
+      - 'rustfmt.toml'
       - 'assets/**'
       - 'pubspec.yaml'
       - 'pubspec.lock'
@@ -23,6 +28,8 @@ on:
       - 'test/**'
       - 'scripts/run_rust_host_tests.sh'
       - 'scripts/run_rust_host_tests.ps1'
+      - 'scripts/build_rust_backend.sh'
+      - 'scripts/build_rust_backend.ps1'
       - 'scripts/check_native_alignment.cjs'
       - 'scripts/prepare_core.cjs'
       - 'scripts/check_line_budget.sh'
@@ -241,16 +248,99 @@ jobs:
       - name: Resolve Dart package dependencies
         run: flutter pub get --enforce-lockfile
 
-      - name: Stage checked-in Android core binaries
-        run: node scripts/prepare_core.cjs --stage-android
+      - name: Install the pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          # Pinned to the exact stable release, not the floating `stable`
+          # channel: a new stable must not silently change the toolchain a
+          # release was built with. Bump deliberately.
+          toolchain: '1.99.1'
+          # The plugin host test drives a WASI module, so the wasm target
+          # has to be installed alongside the Android ones.
+          targets: aarch64-linux-android, armv7-linux-androideabi, wasm32-wasip1
+          components: rustfmt, clippy
 
-      - name: Host FFI integration tests (Dart -> FRB -> precompiled core, mock upstream)
+      - name: Cache the Cargo build
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: |
+            rust
+            plugins/example_novels
+
+      - name: Cache flutter_rust_bridge_codegen
+        id: frb-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cargo/bin/flutter_rust_bridge_codegen
+          # The lockfile pins the codegen binary's exact transitive
+          # dependency tree: without its hash a stale cached binary would
+          # survive a lockfile change that should have rebuilt it.
+          key: frb-codegen-${{ env.FRB_VERSION }}-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
+
+      - name: Install flutter_rust_bridge_codegen
+        if: steps.frb-cache.outputs.cache-hit != 'true'
+        # Swatinem/rust-cache also restores ~/.cargo/bin, so a codegen-cache key
+        # miss (any change to rust/Cargo.lock) can still find an older binary
+        # there; --force keeps the install working either way.
+        run: cargo install flutter_rust_bridge_codegen --version "$FRB_VERSION" --locked --force
+
+      - name: Rust formatting
+        run: bash scripts/format_all.sh --check --language rust
+
+      - name: Rust lints
+        run: cargo clippy --manifest-path rust/Cargo.toml --locked --all-targets -- -D warnings
+
+      # The plugin host test drives the real WebAssembly module through the
+      # host runtime, so the module has to exist before the tests run.
+      - name: Build the plugin module for the host tests
+        run: |
+          cargo build \
+            --manifest-path plugins/example_novels/Cargo.toml \
+            --locked \
+            --release \
+            --target wasm32-wasip1 \
+            --target-dir rust/target/example_novels
+
+      - name: Rust tests (signing, device crypto, protocol vectors)
+        run: cargo test --manifest-path rust/Cargo.toml --locked
+
+      - name: Generate the bridge bindings and verify they are reproducible
+        run: |
+          # Content-hash the generated tree instead of using `git diff`: rust/ and
+          # lib/src/ can be untracked in a fresh checkout, where git diff compares
+          # nothing at all and the check would silently pass.
+          mkdir -p build/ci-artifacts
+          digest() {
+            find rust/src/frb_generated.rs lib/src/rust -type f -print0 \
+              | sort -z | xargs -0 sha256sum | sha256sum | cut -d ' ' -f 1
+          }
+          before="$(digest)"
+          flutter_rust_bridge_codegen generate --config-file flutter_rust_bridge.yaml
+          after="$(digest)"
+          printf 'generated bindings digest (before): %s\n' "$before"
+          printf 'generated bindings digest (after):  %s\n' "$after"
+          if [ "$before" != "$after" ]; then
+            echo 'Generated bindings are stale: commit the output of flutter_rust_bridge_codegen.' >&2
+            exit 1
+          fi
+          {
+            printf 'bindings_sha256=%s\n' "$after"
+          } > build/ci-artifacts/bindings-digest.txt
+
+      # The core is built from source, not staged from the checked-in
+      # binaries: the novel-source plugin host lives in the Rust core, so a
+      # prebuilt core would ship without it and every plugin import would
+      # fail.
+      - name: Compile the Rust core for Android (ARM64 + ARMv7)
+        run: bash scripts/build_rust_backend.sh --skip-codegen
+
+      - name: Host FFI integration tests (Dart -> FRB -> Rust, mock upstream)
         run: bash scripts/run_rust_host_tests.sh
 
       - name: Check the Android Rust core libraries
         run: |
           mkdir -p build/ci-artifacts
-          # Both ABIs are staged from the checked-in binaries; each library gets the
+          # Both ABIs are built by the script above; each library gets the
           # same gates (bridge symbols exported, 16 KiB ELF layout).
           for abi in arm64-v8a armeabi-v7a; do
             so=android/app/src/main/jniLibs/$abi/libfqapi_core.so

@@ -1,0 +1,187 @@
+name: Novel plugin
+
+# Builds the example novel-source plugin and packages it into the signed ZIP
+# the app imports.
+#
+# The plugin is a WASI Preview 1 WebAssembly module. The host interprets it
+# with wasmi, so the module must be compiled for `wasm32-wasip1` and packaged
+# with the manifest/signature/module triple the host requires (see
+# NOVEL_PLUGINS.md and rust/src/novel_wasm/package.rs).
+#
+# The publisher key is a repository secret. A pull request from a fork cannot
+# read secrets, so the signing step degrades to an unsigned build on forks
+# rather than failing the whole job.
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'plugins/**'
+      - 'rust/src/novel_wasm/**'
+      - 'scripts/package_novel_zip.ps1'
+      - '.github/workflows/novel-plugin.yml'
+  pull_request:
+    paths:
+      - 'plugins/**'
+      - 'rust/src/novel_wasm/**'
+      - 'scripts/package_novel_zip.ps1'
+      - '.github/workflows/novel-plugin.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: novel-plugin-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Pinned so a new stable release cannot silently change the module that
+  # ships. Bump deliberately.
+  RUST_VERSION: '1.99.1'
+  PLUGIN_SOURCE: 'example_novels'
+  PLUGIN_VERSION: '1.0.0'
+
+jobs:
+  plugin:
+    name: Build and package the plugin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the app source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: '${{ env.RUST_VERSION }}'
+          # The plugin targets WASI, so the host toolchain is the wasm one.
+          targets: wasm32-wasip1
+
+      - name: Cache the Cargo build
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: plugins/example_novels
+
+      - name: Build the plugin module
+        run: |
+          cargo build \
+            --manifest-path plugins/example_novels/Cargo.toml \
+            --locked \
+            --release \
+            --target wasm32-wasip1 \
+            --target-dir rust/target/example_novels
+
+      - name: Check the plugin module exports the host ABI
+        run: |
+          module=rust/target/example_novels/wasm32-wasip1/release/example_novel_source.wasm
+          test -s "$module"
+          # The host resolves these four exports by name. A module that
+          # exports something else installs and then fails on the first
+          # request, so the check runs before packaging.
+          python3 - "$module" <<'PY'
+          import sys
+
+          data = open(sys.argv[1], 'rb').read()
+
+          def leb(buf, index):
+              result = 0
+              shift = 0
+              while True:
+                  byte = buf[index]
+                  index += 1
+                  result |= (byte & 0x7F) << shift
+                  shift += 7
+                  if not byte & 0x80:
+                      return result, index
+
+          exports = set()
+          index = 8
+          while index < len(data):
+              section = data[index]
+              index += 1
+              size, index = leb(data, index)
+              end = index + size
+              if section == 7:
+                  count, cursor = leb(data, index)
+                  for _ in range(count):
+                      length, cursor = leb(data, cursor)
+                      exports.add(data[cursor:cursor + length].decode())
+                      cursor += length
+                      cursor += 1  # the export kind
+                      _, cursor = leb(data, cursor)
+              index = end
+
+          required = {'memory', 'novel_alloc', 'novel_free', 'novel_request'}
+          missing = required - exports
+          if missing:
+              raise SystemExit('the plugin module is missing exports: ' + ', '.join(sorted(missing)))
+          print('the plugin module exports the host ABI')
+          PY
+
+      - name: Generate the publisher key and package the plugin
+        env:
+          # The signing key never lives in the repository. It is a secret, so
+          # the module is packaged with a throwaway key when it is absent
+          # (a fork pull request cannot read secrets).
+          PUBLISHER_KEY: ${{ secrets.NOVEL_PLUGIN_PUBLISHER_KEY }}
+        run: |
+          set -euo pipefail
+          module=rust/target/example_novels/wasm32-wasip1/release/example_novel_source.wasm
+          output="dist/plugins/${PLUGIN_SOURCE}-plugin-${PLUGIN_VERSION}.zip"
+          mkdir -p dist/plugins
+
+          if [ -n "${PUBLISHER_KEY}" ]; then
+            printf '%s' "${PUBLISHER_KEY}" > /tmp/publisher.pem
+          else
+            echo '::warning::NOVEL_PLUGIN_PUBLISHER_KEY is not set; packaging with a throwaway key.'
+            openssl genpkey -algorithm ED25519 -out /tmp/publisher.pem
+          fi
+
+          pwsh ./scripts/package_novel_zip.ps1 \
+            -Source "${PLUGIN_SOURCE}" \
+            -Module "${module}" \
+            -SigningKey /tmp/publisher.pem \
+            -Version "${PLUGIN_VERSION}" \
+            -Output "${output}"
+          rm -f /tmp/publisher.pem
+
+      - name: Verify the packaged plugin
+        run: |
+          set -euo pipefail
+          output="dist/plugins/${PLUGIN_SOURCE}-plugin-${PLUGIN_VERSION}.zip"
+          test -s "${output}"
+          # The host accepts an archive with exactly three entries, so an
+          # archive with a directory entry or an extra file is refused at
+          # import time. Check the entry list here.
+          python3 - "${output}" <<'PY'
+          import sys
+          import zipfile
+
+          with zipfile.ZipFile(sys.argv[1]) as archive:
+              names = sorted(archive.namelist())
+              expected = ['manifest.json', 'manifest.sig', 'source.wasm']
+              if names != expected:
+                  raise SystemExit('unexpected archive entries: ' + ', '.join(names))
+              signature = archive.read('manifest.sig')
+              if len(signature) != 64:
+                  raise SystemExit(f'the signature is {len(signature)} bytes, expected 64')
+              module = archive.read('source.wasm')
+              if not module.startswith(b'\0asm'):
+                  raise SystemExit('the module is not a WebAssembly binary')
+              print(f'the package holds {len(names)} entries and a {len(signature)}-byte signature')
+          PY
+
+      - name: Upload the packaged plugin
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: novel-plugin-${PLUGIN_SOURCE}
+          path: dist/plugins/*.zip
+          if-no-files-found: error
+
+      - name: Write the summary
+        run: |
+          printf '插件包：`dist/plugins/%s-plugin-%s.zip`\n' \
+            "${PLUGIN_SOURCE}" "${PLUGIN_VERSION}" >> "$GITHUB_STEP_SUMMARY"
