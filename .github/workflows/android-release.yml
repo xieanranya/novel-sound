@@ -50,18 +50,28 @@ jobs:
         id: android
         run: |
           set -euo pipefail
-          # The APK workflow uploads one artifact per ABI. The ARM64 one is
-          # the package that installs on every current device.
-          run_id=$(gh run list \
-            --workflow android-apk.yml \
-            --commit "${{ github.sha }}" \
-            --event push \
-            --branch "${{ github.ref_name }}" \
-            --limit 30 \
-            --json databaseId,headSha,status,conclusion \
-            --jq "[.[] | select(.headSha == \"${{ github.sha }}\" and .status == \"completed\" and .conclusion == \"success\")][0].databaseId // empty")
+          # The APK workflow starts at the same time as this one, so its run
+          # is not there yet on the first attempt. The loop waits for the
+          # build to finish rather than failing the release on a race.
+          run_id=""
+          for attempt in $(seq 1 60); do
+            run_id=$(gh run list \
+              --workflow android-apk.yml \
+              --commit "${{ github.sha }}" \
+              --event push \
+              --branch "${{ github.ref_name }}" \
+              --limit 30 \
+              --json databaseId,headSha,status,conclusion \
+              --jq "[.[] | select(.headSha == \"${{ github.sha }}\" and .status == \"completed\" and .conclusion == \"success\")][0].databaseId // empty")
+            if [ -n "$run_id" ]; then
+              echo "the Android build finished: run $run_id"
+              break
+            fi
+            echo "attempt $attempt: the Android build is not ready yet"
+            sleep 20
+          done
           if [ -z "$run_id" ]; then
-            echo '::error::No successful Android APK build for this commit yet.'
+            echo '::error::No successful Android APK build for this commit after waiting.'
             exit 1
           fi
           echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
@@ -70,18 +80,26 @@ jobs:
         id: plugin-run
         run: |
           set -euo pipefail
-          run_id=$(gh run list \
-            --workflow novel-plugin.yml \
-            --commit "${{ github.sha }}" \
-            --event push \
-            --branch "${{ github.ref_name }}" \
-            --limit 30 \
-            --json databaseId,headSha,status,conclusion \
-            --jq "[.[] | select(.headSha == \"${{ github.sha }}\" and .status == \"completed\" and .conclusion == \"success\")][0].databaseId // empty")
+          # The plugin package comes from its own workflow run, which also
+          # starts at the same time as this one. The loop waits for it; a
+          # missing plugin is not fatal, so the wait is bounded.
+          run_id=""
+          for attempt in $(seq 1 30); do
+            run_id=$(gh run list \
+              --workflow novel-plugin.yml \
+              --commit "${{ github.sha }}" \
+              --event push \
+              --branch "${{ github.ref_name }}" \
+              --limit 30 \
+              --json databaseId,headSha,status,conclusion \
+              --jq "[.[] | select(.headSha == \"${{ github.sha }}\" and .status == \"completed\" and .conclusion == \"success\")][0].databaseId // empty")
+            if [ -n "$run_id" ]; then
+              break
+            fi
+            sleep 20
+          done
           if [ -z "$run_id" ]; then
             echo '::warning::No successful plugin build for this commit; publishing the APK alone.'
-            echo "run_id=" >> "$GITHUB_OUTPUT"
-            exit 0
           fi
           echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
 
